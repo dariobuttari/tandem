@@ -29,7 +29,8 @@ Described for the common case, a MacBook extending onto an iMac.
 - **The pointer moves at once.** The iMac draws the MacBook's pointer itself, from position and
   shape messages, so moving it sends no frames.
 - **The iMac's keyboard and mouse.** Click on the iMac and its keyboard and mouse control the
-  MacBook across both screens; press and let go of ⌃⌥ to give them back.
+  MacBook across both screens; press and let go of ⌃⌥ to give them back. Or have
+  them do it as soon as it connects, with Share Keyboard and Mouse Automatically in the iMac's settings.
 - **Peek through.** Hold ⌃⌥ on either Mac's keyboard and a bubble opens through the picture to
   the iMac's own desktop, following the pointer. Click, open folders and pick files through it.
   Add ⌘, or double-click the wallpaper, to step through and use the iMac, with either Mac's
