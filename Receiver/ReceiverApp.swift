@@ -206,7 +206,9 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
         input.autoEngage = autoControl
         input.canAutoEngage = { [weak self] in
             guard let self else { return false }
-            return self.options.windowedSize == nil && self.peek?.isActive != true && !self.settingsCorner.holding
+            // Nor under an open settings menu, or while macOS asks for this Mac's password.
+            return self.options.windowedSize == nil && self.peek?.isActive != true
+                && !self.settingsCorner.holding && !self.settingsMenuOpen && !self.backups.busy
         }
         input.send = { [weak self] event in self?.channel?.send(.input, event.encoded()) }
         peek = PeekSession(window: window, picture: view, overlay: cursorOverlay, input: input, playerQueue: netQueue)
@@ -394,8 +396,13 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
 
     private func showSettings(from button: NSView) {
         MonitorMode.refresh { [weak self] in self?.sendSettings() }
+        // The picture can start while the menu is open, which needs this Mac's own mouse.
+        settingsMenuOpen = true
         settingsMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 6), in: button)
+        settingsMenuOpen = false
+        input.engageIfReady()
     }
+    private var settingsMenuOpen = false
 
     /// This Mac's settings, shown from the waiting screen here and in the other Mac's Tandem menu.
     private func settingsMenu() -> NSMenu {
