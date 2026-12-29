@@ -89,6 +89,7 @@ final class SenderController: @unchecked Sendable {
     private var receiverAsleep = false
     private var holdScreen = false
     private var screensOff = false
+    private var activityAssertion: IOPMAssertionID = 0
     private var dropScreenWork: DispatchWorkItem?
     private var displayTimer: Timer?
     private var sentDisplay: DisplayState?
@@ -356,8 +357,7 @@ final class SenderController: @unchecked Sendable {
                     } else if power == .wake {
                         // Someone touched the iMac while this Mac's screens were off.
                         log("\(self.peerKind) woken by hand, waking this Mac")
-                        var id: IOPMAssertionID = 0
-                        IOPMAssertionDeclareUserActivity("Tandem: the other Mac's keyboard or mouse was used" as CFString, kIOPMUserActiveLocal, &id)
+                        self.wakeDisplay("Tandem: the other Mac's keyboard or mouse was used")
                     }
                 }
             case .swap:
@@ -515,6 +515,7 @@ final class SenderController: @unchecked Sendable {
         }
         log("receiver \(hello.name): \(hello.width)x\(hello.height), \(Int(hello.mmWide))x\(Int(hello.mmHigh)) mm, capabilities \(hello.capabilities.rawValue)")
         self.hello = hello
+        let wasReceiverAsleep = receiverAsleep
         receiverAsleep = false
         receiverName = hello.name
         peer = Peer(name: hello.name, kind: hello.kind)
@@ -611,6 +612,12 @@ final class SenderController: @unchecked Sendable {
             setStatus("Streaming test pattern")
         } else {
             setStatus("Connecting…")
+            // Wake this Mac's display on connect, as plugging in a monitor does — except when both
+            // ends' screens were already asleep, so an idle reconnect doesn't wake them.
+            let receiverScreenAsleep = hello.capabilities.contains(.brightness) && hello.brightness < 0
+            if !(screensOff && receiverScreenAsleep && !wasReceiverAsleep) {
+                wakeDisplay("Tandem: display connected")
+            }
             startCapture()
         }
     }
@@ -837,6 +844,10 @@ final class SenderController: @unchecked Sendable {
         }
     }
 
+    private func wakeDisplay(_ reason: String) {
+        IOPMAssertionDeclareUserActivity(reason as CFString, kIOPMUserActiveLocal, &activityAssertion)
+    }
+
     // MARK: Several Macs on one display
 
     /// Asks the display Mac to show another Mac, or this one: from the switching keys or the menu.
@@ -890,6 +901,7 @@ final class SenderController: @unchecked Sendable {
             setStatus("Streaming test pattern")
         } else {
             setStatus("Connecting…")
+            wakeDisplay("Tandem: shown on display")
             startCapture()
         }
     }
