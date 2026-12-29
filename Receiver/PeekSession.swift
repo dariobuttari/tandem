@@ -104,6 +104,9 @@ final class PeekSession {
         return false
     }
 
+    /// True while peeking, spreading to this Mac's desktop, or away on it.
+    var isActive: Bool { phase != .closed }
+
     // MARK: Ways in
 
     /// Control-Option held on this Mac's keyboard.

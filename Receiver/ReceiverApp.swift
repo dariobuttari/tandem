@@ -106,6 +106,11 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
         get { UserDefaults.standard.string(forKey: "chosenMac") }
         set { UserDefaults.standard.set(newValue, forKey: "chosenMac") }
     }
+    /// Hands this Mac's keyboard and mouse to the connected Mac automatically when streaming starts.
+    private var autoControl: Bool {
+        get { UserDefaults.standard.bool(forKey: "autoControl") }
+        set { UserDefaults.standard.set(newValue, forKey: "autoControl") }
+    }
     /// In case a Mac that's been shown never sends a picture.
     private var pictureCheck: DispatchWorkItem?
     private var sleepAssertion: IOPMAssertionID = 0
@@ -198,6 +203,11 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
         window.contentView = container
         input = InputCapture(window: window, hud: hud)
         input.peerKind = peerKind
+        input.autoEngage = autoControl
+        input.canAutoEngage = { [weak self] in
+            guard let self else { return false }
+            return self.options.windowedSize == nil && self.peek?.isActive != true && !self.settingsCorner.holding
+        }
         input.send = { [weak self] event in self?.channel?.send(.input, event.encoded()) }
         peek = PeekSession(window: window, picture: view, overlay: cursorOverlay, input: input, playerQueue: netQueue)
         peek.send = { [weak self] body in self?.channel?.send(.peek, body) }
@@ -291,6 +301,10 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
             self?.screenChangeWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
         }
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+            self?.input?.engageIfReady()
+        }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             self?.willSleep()
@@ -355,9 +369,11 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
         // Back from this Mac's desktop, by the Dock icon.
         if peek?.isAway == true { return peek.comeBack() }
         // Back from System Settings: full screen again.
-        guard options.windowedSize == nil, let window, !window.isVisible || NSApp.presentationOptions.isEmpty else { return }
-        NSApp.presentationOptions = [.hideDock, .hideMenuBar]
-        window.makeKeyAndOrderFront(nil)
+        if options.windowedSize == nil, let window, !window.isVisible || NSApp.presentationOptions.isEmpty {
+            NSApp.presentationOptions = [.hideDock, .hideMenuBar]
+            window.makeKeyAndOrderFront(nil)
+        }
+        input?.engageIfReady()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -406,6 +422,9 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
             sleepItem.toolTip = "Until then this \(Machine.kind) stays awake, ready for your \(peerKind). Asleep, it can't be reached over the cable, so wake it with its power button."
             menu.addItem(sleepItem)
         }
+        let auto = toggle("Share Keyboard and Mouse Automatically", autoControl, #selector(toggleAutoControl))
+        auto.toolTip = "Hands this \(Machine.kind)'s keyboard and mouse to your \(peerKind) as soon as it connects, without clicking first. Press and release Control-Option ⌃⌥ to bring them back."
+        menu.addItem(auto)
         if options.windowedSize == nil { addBackupItems(to: menu) }
         menu.addItem(.separator())
         // Opens a window here, so it's only useful at this Mac.
@@ -565,6 +584,12 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
 
     @objc private func toggleAutoRestart() {
         MonitorMode.setRestartsAfterPowerFailure(!MonitorMode.restartsAfterPowerFailure) { [weak self] in self?.sendSettings() }
+    }
+
+    @objc private func toggleAutoControl() {
+        autoControl.toggle()
+        input.autoEngage = autoControl
+        sendSettings()
     }
 
     /// A Mac has said who it is. It's shown if it's the one last chosen, or if the one shown has

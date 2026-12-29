@@ -11,16 +11,29 @@ final class InputCapture {
     var send: (InputEvent) -> Void = { _ in }
     /// Whether the MacBook will act on what's sent.
     var macState: Wire.InputState = .off {
-        didSet { if macState != .ready { release(quietly: true) } }
+        didSet {
+            if macState != .ready { release(quietly: true); autoEngaged = false }
+            else { engageIfReady() }
+        }
     }
     /// There's a picture to control.
     var available = false {
         didSet {
-            guard !available else { return }
-            release(quietly: true)
-            hold?.cancel()
+            if !available {
+                release(quietly: true)
+                hold?.cancel()
+                autoEngaged = false
+            } else {
+                engageIfReady()
+            }
         }
     }
+    /// Hands control to the other Mac automatically when a connection starts streaming and is ready.
+    var autoEngage = false
+    /// Extra condition for auto-engaging beyond the window being active and key.
+    var canAutoEngage: () -> Bool = { true }
+    /// Ensures auto-engage runs at most once per streaming session, so releasing with ⌃⌥ stays released.
+    private var autoEngaged = false
     private(set) var engaged = false
     /// This Mac's own mouse moved, or came back, while not controlling the other Mac.
     var onLocalMouse: () -> Void = {}
@@ -70,6 +83,13 @@ final class InputCapture {
 
     // MARK: Engaging
 
+    /// Engages automatically if enabled, ready, allowed, and not yet done for this session.
+    func engageIfReady() {
+        guard autoEngage, !autoEngaged, !engaged, available, macState == .ready,
+              NSApp.isActive, window.isKeyWindow, canAutoEngage() else { return }
+        engage()
+    }
+
     private func engage(quietly: Bool = false) {
         guard available else { return }
         guard macState == .ready else {
@@ -83,6 +103,7 @@ final class InputCapture {
             return
         }
         engaged = true
+        autoEngaged = true
         armed = false
         log("keyboard and mouse: controlling the \(peerKind)")
         // The iMac's own pointer stays put, and its movements go to the MacBook's.
