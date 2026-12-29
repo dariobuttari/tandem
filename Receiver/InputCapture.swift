@@ -2,7 +2,8 @@ import AppKit
 import ApplicationServices
 
 /// Lends this Mac's keyboard and mouse to the Mac it's showing, like a virtual machine app does: click
-/// the picture to start, press and let go of Control-Option to stop.
+/// the picture to start, press and let go of Control-Option to stop. With `autoEngage` it starts by
+/// itself when the picture does.
 ///
 /// Events reach the app as usual, which covers almost everything. With Accessibility permission
 /// an event tap also catches what macOS would otherwise keep, such as ⌘Tab and Spotlight.

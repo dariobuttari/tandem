@@ -521,8 +521,13 @@ final class SenderController: @unchecked Sendable {
         Peer.last = peer
         channel.send(.about, Peer.this.encoded())
         // This Mac can always be a display, which only needs macOS 12.
+        var capabilities: Wire.Capabilities = [.files, .swap, .backups]
+        if OwnInput.isMissing(kind: Machine.kind, devices: OwnInput.devices()) {
+            log("this Mac has no keyboard or mouse of its own")
+            capabilities.insert(.noInput)
+        }
         var features = Data()
-        features.appendLE(Wire.Capabilities([.files, .swap, .backups]).rawValue)
+        features.appendLE(capabilities.rawValue)
         channel.send(.features, features)
         remotePeek.available = hello.capabilities.contains(.peek) && isShown
         if hello.capabilities.contains(.sound), case .hostPort(let host, _)? = channel.connection.currentPath?.remoteEndpoint {

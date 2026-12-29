@@ -139,6 +139,8 @@ enum Wire {
         static let backups = Capabilities(rawValue: 512)
         /// From the display Mac: plays the extending Mac's sound, sent over the sound connection.
         static let sound = Capabilities(rawValue: 1024)
+        /// From the extending Mac: it has no keyboard or mouse of its own.
+        static let noInput = Capabilities(rawValue: 2048)
     }
 
     /// Peeking from the extending Mac's own keyboard and trackpad.

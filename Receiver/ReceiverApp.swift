@@ -107,8 +107,9 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
         set { UserDefaults.standard.set(newValue, forKey: "chosenMac") }
     }
     /// Hands this Mac's keyboard and mouse to the connected Mac automatically when streaming starts.
+    /// Unless chosen either way, only for a Mac with no keyboard or mouse of its own.
     private var autoControl: Bool {
-        get { UserDefaults.standard.bool(forKey: "autoControl") }
+        get { UserDefaults.standard.object(forKey: "autoControl") as? Bool ?? active?.noInput ?? false }
         set { UserDefaults.standard.set(newValue, forKey: "autoControl") }
     }
     /// In case a Mac that's been shown never sends a picture.
@@ -230,7 +231,6 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
             self.peek.closeForSettings()
             self.setCursorHidden(false)
             self.showSettings(from: button)
-            self.setCursorHidden(self.streaming && self.options.windowedSize == nil && !self.rolePrompt.isShowing)
             self.settingsCorner.holding = false
             self.settingsCorner.hide()
         }
@@ -400,6 +400,8 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
         settingsMenuOpen = true
         settingsMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 6), in: button)
         settingsMenuOpen = false
+        // Left showing while the menu was open.
+        setCursorHidden(hidesCursor)
         input.engageIfReady()
     }
     private var settingsMenuOpen = false
@@ -430,7 +432,7 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
             menu.addItem(sleepItem)
         }
         let auto = toggle("Share Keyboard and Mouse Automatically", autoControl, #selector(toggleAutoControl))
-        auto.toolTip = "Hands this \(Machine.kind)'s keyboard and mouse to your \(peerKind) as soon as it connects, without clicking first. Press and release Control-Option ⌃⌥ to bring them back."
+        auto.toolTip = "Hands this \(Machine.kind)'s keyboard and mouse to your \(peerKind) as soon as it connects, without clicking first. On to begin with for a Mac that has none of its own. Press and release Control-Option ⌃⌥ to bring them back."
         menu.addItem(auto)
         if options.windowedSize == nil { addBackupItems(to: menu) }
         menu.addItem(.separator())
@@ -719,6 +721,11 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
         setCursorHidden(false)
     }
 
+    /// This Mac's own pointer hides over the picture, except while something here needs it.
+    private var hidesCursor: Bool {
+        streaming && options.windowedSize == nil && !rolePrompt.isShowing && !settingsMenuOpen
+    }
+
     private func setCursorHidden(_ hidden: Bool) {
         guard hidden != cursorHidden else { return }
         cursorHidden = hidden
@@ -789,6 +796,7 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
             cursorOverlay.reset()
             lastStatus = nil
             active = source
+            input.autoEngage = autoControl
             source.setShown(true)
             if !streaming { splash.show(.connected(nil)) }
         }
@@ -847,8 +855,13 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
                 source.takesFiles = features.contains(.files)
                 source.canSwap = features.contains(.swap)
                 source.takesBackups = features.contains(.backups)
-                // Whether it can set up Time Machine changes the menu.
-                if self.backups.isSharing { self.sendSettings(to: source) }
+                source.noInput = features.contains(.noInput)
+                if self.active === source {
+                    self.input.autoEngage = self.autoControl
+                    self.input.engageIfReady()
+                }
+                // Whether it can set up Time Machine, or has its own keyboard, changes the menu.
+                if self.backups.isSharing || source.noInput { self.sendSettings(to: source) }
             }
         case .settings:
             DispatchQueue.main.async {
@@ -1006,6 +1019,7 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
         if let shape = source.cursorShape { cursorOverlay.setShape(shape) }
         if let position = source.cursorPosition { cursorOverlay.setPosition(position) }
         applyDisplay(source.display ?? DisplayState(colorMatrix: DisplayState.identity))
+        input.autoEngage = autoControl
         // Carries on controlling the newly shown Mac, if it takes the keyboard and mouse.
         input.macState = source.inputState
         if clearing { renderer.clear() }
@@ -1160,7 +1174,7 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
         splash.setVisible(false)
         cursorOverlay.isActive = true
         input.available = !rolePrompt.isShowing
-        if options.windowedSize == nil && !rolePrompt.isShowing { setCursorHidden(true) }
+        if hidesCursor { setCursorHidden(true) }
         guard sleepAssertion == 0 else { return }
         IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
                                     IOPMAssertionLevel(kIOPMAssertionLevelOn),

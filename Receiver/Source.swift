@@ -17,6 +17,8 @@ final class Source {
     var takesFiles = false
     /// Sets up Time Machine when this Mac shares a backup folder.
     var takesBackups = false
+    /// It has no keyboard or mouse of its own.
+    var noInput = false
     var inputState: Wire.InputState = .off
     var display: DisplayState?
     var cursorShape: CursorShape?
