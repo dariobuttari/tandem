@@ -65,11 +65,12 @@ Described for the common case, a MacBook extending onto an iMac.
   shown. The keys only switch while two Macs are connected; otherwise they're left alone.
 - **Sound on the display Mac.** Turn on **Play Sound on the iMac** in the Tandem menu and the
   Mac's sound plays on the iMac's speakers while connected, about 50 ms behind, with the volume
-  keys working as usual. The first time, Tandem installs **Tandem Speakers** (a small sound
-  driver; macOS asks for your password) and chooses it as the sound output. Picking AirPods or
-  the Mac's own speakers in the Sound menu moves the sound there; picking Tandem Speakers brings
-  it back. macOS shows its orange microphone dot while sound is being sent: Tandem records
-  Tandem Speakers, never a microphone.
+  keys working as usual: there is one volume for both Macs, and the Sound menu shows what the
+  iMac is playing through, say **iMac Headphones**. The first time, Tandem installs **Tandem
+  Speakers** (a small sound driver; macOS asks for your password) and chooses it as the sound
+  output. Picking AirPods or the Mac's own speakers in the Sound menu moves the sound there;
+  picking Tandem Speakers brings it back. macOS shows its orange microphone dot while sound is
+  being sent: Tandem records Tandem Speakers, never a microphone.
 
 ## Requirements
 

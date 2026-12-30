@@ -235,14 +235,18 @@ final class SenderApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let soundItem = toggle("Play Sound on \(controller.sound.remoteOutputName ?? peer)", SoundSender.isWanted, #selector(toggleSound))
         if SoundSender.isWanted && !SoundDriver.isReady {
             soundItem.state = .mixed
-            soundItem.toolTip = SoundDriver.needsUpdate
-                ? "This Tandem comes with newer Tandem Speakers: choose this to install them."
-                : "Tandem Speakers aren't installed: choose this to install them."
+            soundItem.toolTip = "Tandem Speakers aren't installed: choose this to install them."
         } else {
             soundItem.toolTip = "This \(this)’s sound plays on the \(peer) while connected, mirroring the \(peer)’s active output and volume. "
                 + "The first time, the Installer adds Tandem Speakers to this \(this), asking for this \(this)’s user name and password."
         }
         menu.addItem(soundItem)
+        if SoundSender.isWanted && SoundDriver.needsUpdate {
+            let update = item("Update Tandem Speakers…", #selector(updateSpeakers))
+            update.toolTip = "This Tandem comes with newer Tandem Speakers, with one volume for both Macs. "
+                + "The Installer asks for this \(this)’s user name and password. Until then, sound plays as before."
+            menu.addItem(update)
+        }
 
         menu.addItem(.separator())
         menu.addItem(toggle("Open at Login", LoginItem.isEnabled, #selector(toggleLoginItem)))
@@ -562,6 +566,10 @@ final class SenderApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             SoundSender.isWanted = true
             self?.controller.sound.update()
         }
+    }
+
+    @objc private func updateSpeakers() {
+        SoundDriver.install { [weak self] in self?.controller.sound.restart() }
     }
 
     /// The other Mac's settings menu, as it sent it.

@@ -78,6 +78,25 @@ final class WireTests: XCTestCase {
         XCTAssertNil(pixelBuffer(fromCameraFrame: wrong, pool: pool))
     }
 
+    func testScreenAsleepOnlyWhenItsBrightnessCantBeRead() {
+        func hello(_ capabilities: Wire.Capabilities, _ brightness: Float) -> Hello {
+            Hello(width: 5120, height: 2880, mmWide: 597, mmHigh: 336, capabilities: capabilities, brightness: brightness, name: "iMac")
+        }
+        XCTAssertTrue(hello([.brightness], -1).screenIsAsleep)
+        XCTAssertFalse(hello([.brightness], 0).screenIsAsleep)
+        XCTAssertFalse(hello([], -1).screenIsAsleep)
+        XCTAssertEqual(Hello(hello([.brightness], -1).encoded())?.screenIsAsleep, true)
+    }
+
+    func testMergedVolumeIsNeverLouder() {
+        XCTAssertEqual(SoundState.merged(1, 0.3), 0.3)
+        XCTAssertEqual(SoundState.merged(0.5, 1), 0.5)
+        XCTAssertEqual(SoundState.merged(0.5, 0.5), 0.25)
+        XCTAssertEqual(SoundState.merged(1, 0), 0)
+        XCTAssertEqual(SoundState.merged(.nan, 1), 0)
+        XCTAssertEqual(SoundState.merged(7, 1), 1)
+    }
+
     func testSoundStateSurvivesTheTrip() throws {
         let state = SoundState(output: "Headphones", volume: 0.75, muted: false)
         XCTAssertEqual(try JSONDecoder().decode(SoundState.self, from: JSONEncoder().encode(state)), state)

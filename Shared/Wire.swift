@@ -272,6 +272,13 @@ struct SoundState: Codable, Equatable {
         }
     }
 
+    /// What this Mac's volume and the display Mac's, until now one on top of the other, come to
+    /// as a single one: never louder than the two were together.
+    static func merged(_ display: Float, _ own: Float) -> Float {
+        guard display.isFinite, own.isFinite else { return 0 }
+        return min(max(display, 0), 1) * min(max(own, 0), 1)
+    }
+
     /// Display name combining the display Mac's kind and active output verbatim, without
     /// duplicating the kind if macOS already includes it (e.g. "iMac Speakers").
     func deviceName(peerKind: String) -> String? {
@@ -290,6 +297,9 @@ struct Hello {
     var brightness: Float = -1
     var name: String
     var kind = Machine.kind
+
+    /// It has a screen whose brightness it can read, but not now: the screen is off.
+    var screenIsAsleep: Bool { capabilities.contains(.brightness) && brightness < 0 }
 
     func encoded() -> Data {
         var d = Data()

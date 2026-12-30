@@ -515,7 +515,6 @@ final class SenderController: @unchecked Sendable {
         }
         log("receiver \(hello.name): \(hello.width)x\(hello.height), \(Int(hello.mmWide))x\(Int(hello.mmHigh)) mm, capabilities \(hello.capabilities.rawValue)")
         self.hello = hello
-        let wasReceiverAsleep = receiverAsleep
         receiverAsleep = false
         receiverName = hello.name
         peer = Peer(name: hello.name, kind: hello.kind)
@@ -612,12 +611,11 @@ final class SenderController: @unchecked Sendable {
             setStatus("Streaming test pattern")
         } else {
             setStatus("Connecting…")
-            // Wake this Mac's display on connect, as plugging in a monitor does — except when both
-            // ends' screens were already asleep, so an idle reconnect doesn't wake them.
-            let receiverScreenAsleep = hello.capabilities.contains(.brightness) && hello.brightness < 0
-            if !(screensOff && receiverScreenAsleep && !wasReceiverAsleep) {
-                wakeDisplay("Tandem: display connected")
-            }
+            // Wake this Mac's display on connect, as plugging in a monitor does. Not while the
+            // display Mac's own screen is asleep: a sleeping iMac wakes for a moment now and then
+            // (Power Nap) and connects, and nobody is there. Its .wake message comes if its screen
+            // turns on.
+            if !hello.screenIsAsleep { wakeDisplay("Tandem: display connected") }
             startCapture()
         }
     }

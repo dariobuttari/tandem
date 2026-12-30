@@ -24,15 +24,25 @@ enum SoundDriver {
         (NSDictionary(contentsOf: installed.appendingPathComponent("Contents/Info.plist"))?["CFBundleVersion"]) as? String
     }
 
-    /// Installed, the same as the one inside this Tandem, and loaded by macOS.
-    static var isReady: Bool {
-        installedVersion != nil && installedVersion == bundledVersion && AudioDevices.device(uid: outputUID) != nil
+    /// Installed and loaded by macOS. An older one still plays, with its own volume.
+    static var isReady: Bool { installedVersion != nil && AudioDevices.device(uid: outputUID) != nil }
+
+    /// The one inside this Tandem is installed, and macOS has loaded it in place of an older one.
+    private static var isCurrent: Bool {
+        installedVersion == bundledVersion && AudioDevices.device(uid: outputUID).map(followsDisplay) == true
     }
 
-    /// An older one is installed: the menu offers to update it.
+    /// Whether the loaded driver can take the display Mac's output name and leave the volume to it
+    /// (version 3 on).
+    static func followsDisplay(_ device: AudioObjectID) -> Bool {
+        AudioDevices.isSettable(device, AudioDevices.address(passthroughProperty))
+    }
+
+    /// Another version is installed: the menu offers to update it.
     static var needsUpdate: Bool { installedVersion != nil && installedVersion != bundledVersion }
 
     static func setRemote(_ device: AudioObjectID, name: String?, passthrough: Bool) {
+        guard followsDisplay(device) else { return }
         let cfName: CFString = (name ?? "") as CFString
         let cfPass: CFBoolean = passthrough ? kCFBooleanTrue! : kCFBooleanFalse!
         AudioDevices.set(device, AudioDevices.address(outputNameProperty), cfName)
@@ -52,7 +62,7 @@ enum SoundDriver {
         waiting?.invalidate()
         let started = Date()
         waiting = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { timer in
-            if isReady {
+            if isCurrent {
                 timer.invalidate()
                 log("sound: Tandem Speakers installed, version \(installedVersion ?? "?")")
                 ready()
@@ -89,6 +99,12 @@ final class SoundSender {
         set { UserDefaults.standard.set(newValue, forKey: "soundPreviousOutput") }
     }
 
+    /// This Mac's volume and the display Mac's have been made into one (see applyRemoteState).
+    private static var volumesMerged: Bool {
+        get { UserDefaults.standard.bool(forKey: "soundVolumesMerged") }
+        set { UserDefaults.standard.set(newValue, forKey: "soundVolumesMerged") }
+    }
+
     private let queue = DispatchQueue(label: "sound", qos: .userInteractive)
     /// Where the display Mac is on the cable. Set while connected to one that plays sound; main queue.
     private var target: (host: NWEndpoint.Host, interface: NWInterface?, peerKind: String)?
@@ -103,6 +119,7 @@ final class SoundSender {
     private var remoteState: SoundState?
     private var syncedVolume: Float?
     private var syncedMuted: Bool?
+    private var followsDisplay = false
 
     /// Display name of the display Mac's active output (e.g. "iMac Headphones"), when connected.
     var remoteOutputName: String? { target.flatMap { remoteState?.deviceName(peerKind: $0.peerKind) } }
@@ -122,6 +139,14 @@ final class SoundSender {
     /// The display Mac went away. Main queue.
     func disconnected() {
         target = nil
+        update()
+    }
+
+    /// A newer driver was just installed: start afresh with it. Main queue.
+    func restart() {
+        let target = self.target
+        disconnected()
+        self.target = target
         update()
     }
 
@@ -193,8 +218,25 @@ final class SoundSender {
         remoteState = state
         guard let output = AudioDevices.device(uid: SoundDriver.outputUID) else { return }
         let name = state.deviceName(peerKind: target?.peerKind ?? "")
-        SoundDriver.setRemote(output, name: name, passthrough: state.volume != nil)
         if state.output != previous, let name { log("sound: display output is \(name)") }
+        // An older driver turns the sound down itself: following the display Mac too would do it twice.
+        followsDisplay = SoundDriver.followsDisplay(output)
+        guard followsDisplay else { return }
+        var state = state
+        var merging = false
+        if !Self.volumesMerged, let volume = state.volume, channelReady, let channel, let own = AudioDevices.volume(of: output) {
+            // The first time, both Macs' volumes were in play. An iMac left at full volume, turned
+            // down from here, must not suddenly play at full volume.
+            Self.volumesMerged = true
+            merging = true
+            let merged = SoundState.merged(volume, own)
+            log("sound: one volume from now on: \(own) here and \(volume) there make \(merged)")
+            state.volume = merged
+            if let data = try? JSONEncoder().encode(SoundState(volume: merged)) { channel.send(.soundState, data) }
+        }
+        // While merging, the driver keeps turning the sound down until the display Mac, having
+        // changed its volume, says so.
+        SoundDriver.setRemote(output, name: name, passthrough: state.volume != nil && !merging)
         syncedVolume = state.volume
         if let volume = state.volume, AudioDevices.volume(of: output).map({ abs($0 - volume) >= 0.005 }) ?? true {
             AudioDevices.setVolume(output, volume)
@@ -208,7 +250,7 @@ final class SoundSender {
     }
 
     private func localControlsChanged() {
-        guard channelReady, let channel, let remote = remoteState,
+        guard channelReady, followsDisplay, let channel, let remote = remoteState,
               let output = AudioDevices.device(uid: SoundDriver.outputUID) else { return }
         var update = SoundState()
         if remote.volume != nil, let volume = AudioDevices.volume(of: output),
@@ -229,6 +271,7 @@ final class SoundSender {
         remoteState = nil
         syncedVolume = nil
         syncedMuted = nil
+        followsDisplay = false
         if let output = AudioDevices.device(uid: SoundDriver.outputUID) {
             SoundDriver.setRemote(output, name: nil, passthrough: false)
         }

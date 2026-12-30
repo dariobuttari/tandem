@@ -16,11 +16,15 @@ final class SoundServer {
     private let queue = DispatchQueue(label: "sound", qos: .userInteractive)
     private var listener: NWListener?
     private var players: [ObjectIdentifier: (channel: MessageChannel, player: SoundPlayer)] = [:]
+    /// Asking macOS about its sound output, and changing it, can take longer than the few
+    /// milliseconds between pieces of sound: never on `queue`. Everything below is used only here.
+    private let control = DispatchQueue(label: "sound control", qos: .userInitiated)
     private var systemListeners: [AudioDevices.Listener] = []
     private var deviceListeners: [AudioDevices.Listener] = []
     private var watchedDevice: AudioObjectID?
     private var lastState: SoundState?
     private var suppressEcho: (sender: ObjectIdentifier, remote: SoundState, output: String?, muted: Bool?, until: DispatchTime)?
+    private var settle: DispatchWorkItem?
 
     func start() {
         do {
@@ -46,8 +50,9 @@ final class SoundServer {
         let id = ObjectIdentifier(channel)
         channel.onReady = { [weak self, weak channel] in
             guard let self, let channel, self.players[id] != nil else { return }
-            self.startWatching()
-            if let device = AudioDevices.defaultOutput {
+            self.control.async {
+                self.startWatching()
+                guard let device = AudioDevices.defaultOutput else { return }
                 let state = AudioDevices.outputState(of: device)
                 if let data = try? JSONEncoder().encode(state) { channel.send(.soundState, data) }
                 if self.lastState == nil { self.lastState = state }
@@ -57,13 +62,13 @@ final class SoundServer {
             if kind == .sound {
                 player.add(body)
             } else if kind == .soundState, let state = try? JSONDecoder().decode(SoundState.self, from: body) {
-                self?.applyRemote(state, from: id)
+                self?.control.async { self?.applyRemote(state, from: id) }
             }
         }
         channel.onClose = { [weak self] _ in
             guard let self, let entry = self.players.removeValue(forKey: id) else { return }
             entry.player.stop()
-            if self.players.isEmpty { self.stopWatching() }
+            if self.players.isEmpty { self.control.async { self.stopWatching() } }
             log("sound: \(connection.endpoint) stopped")
         }
         players[id] = (channel, player)
@@ -71,10 +76,12 @@ final class SoundServer {
         channel.start()
     }
 
+    // MARK: This Mac's output, on the control queue
+
     private func startWatching() {
         guard systemListeners.isEmpty else { return }
         let defaultOut = AudioDevices.address(kAudioHardwarePropertyDefaultOutputDevice)
-        systemListeners = AudioDevices.listen(AudioObjectID(kAudioObjectSystemObject), [defaultOut], queue: queue) { [weak self] in
+        systemListeners = AudioDevices.listen(AudioObjectID(kAudioObjectSystemObject), [defaultOut], queue: control) { [weak self] in
             self?.watchCurrentDevice()
             self?.outputChanged()
         }
@@ -84,7 +91,7 @@ final class SoundServer {
     private func watchCurrentDevice() {
         let device = AudioDevices.defaultOutput
         guard device != watchedDevice else { return }
-        AudioDevices.stopListening(deviceListeners, queue: queue)
+        AudioDevices.stopListening(deviceListeners, queue: control)
         deviceListeners = []
         watchedDevice = device
         guard let device else { return }
@@ -95,17 +102,19 @@ final class SoundServer {
             AudioDevices.address(kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementWildcard),
             AudioDevices.address(kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementWildcard),
         ]
-        deviceListeners = AudioDevices.listen(device, addresses, queue: queue) { [weak self] in self?.outputChanged() }
+        deviceListeners = AudioDevices.listen(device, addresses, queue: control) { [weak self] in self?.outputChanged() }
     }
 
     private func stopWatching() {
-        AudioDevices.stopListening(deviceListeners, queue: queue)
-        AudioDevices.stopListening(systemListeners, queue: queue)
+        AudioDevices.stopListening(deviceListeners, queue: control)
+        AudioDevices.stopListening(systemListeners, queue: control)
         deviceListeners = []
         systemListeners = []
         watchedDevice = nil
         lastState = nil
         suppressEcho = nil
+        settle?.cancel()
+        settle = nil
     }
 
     private func applyRemote(_ remote: SoundState, from sender: ObjectIdentifier) {
@@ -118,6 +127,17 @@ final class SoundServer {
         let changed = lastState.map { !state.matches($0) } ?? true
         lastState = state
         if changed { broadcast(state, excluding: sender) }
+        // Changes made here meanwhile weren't told to the sender: once it stops, tell it where
+        // things ended up. It ignores what it already has.
+        settle?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let device = AudioDevices.defaultOutput else { return }
+            let state = AudioDevices.outputState(of: device)
+            self.lastState = state
+            self.broadcast(state)
+        }
+        settle = work
+        control.asyncAfter(deadline: .now() + .milliseconds(400), execute: work)
     }
 
     private func outputChanged() {
@@ -135,8 +155,10 @@ final class SoundServer {
 
     private func broadcast(_ state: SoundState, excluding excluded: ObjectIdentifier? = nil) {
         guard let data = try? JSONEncoder().encode(state) else { return }
-        for (id, entry) in players where id != excluded {
-            entry.channel.send(.soundState, data)
+        queue.async { [self] in
+            for (id, entry) in players where id != excluded {
+                entry.channel.send(.soundState, data)
+            }
         }
     }
 }

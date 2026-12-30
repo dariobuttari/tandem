@@ -315,13 +315,13 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
             forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             if let brightness = self.wantedBrightness { BuiltInBrightness.set(brightness) }
-            guard self.asleepWithMac else { return }
             if self.streaming {
                 // Woken by hand while the other Mac is already back and streaming.
-                self.setAsleepWithMac(false)
+                if self.asleepWithMac { self.setAsleepWithMac(false) }
             } else if let channel = self.channel {
                 // Woken by its own keyboard or mouse while the other Mac's screens are off but it's
-                // still awake: wake that Mac too, as its own keyboard would.
+                // still awake: wake that Mac too, as its own keyboard would. Also when this whole Mac
+                // slept and connected again before its screen was on.
                 log("woken by hand, waking the \(self.peerKind)")
                 channel.send(.power, Data([Wire.Power.wake.rawValue]))
             }
