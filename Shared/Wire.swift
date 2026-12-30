@@ -35,8 +35,11 @@ import os
 //
 // Sound has its own connection (soundPort), so it never waits behind a frame. The extending Mac
 // opens it to the display Mac's address on the cable once the display Mac's hello says `sound`:
-//   sound (extending -> display) u32 sample rate, u32 channels, then interleaved Float32 frames:
-//                               what's playing on the extending Mac's "Tandem Speakers"
+//   sound (extending -> display)      u32 sample rate, u32 channels, then interleaved Float32
+//                                     frames: what's playing on the extending Mac's output
+//   soundState (both ways)            SoundState as JSON: display -> extending reports its active
+//                                     output name, volume and mute; extending -> display sets
+//                                     volume or mute on the display Mac
 //
 // The camera has its own service (cameraServiceType, cameraPort), used by the sender's camera
 // switcher, which serves the result to its camera extension on switcherPort:
@@ -101,6 +104,8 @@ enum Wire {
         case backup = 25
         /// Over the sound connection only: a piece of the extending Mac's sound (see above).
         case sound = 26
+        /// Over the sound connection (both ways): a `SoundState` as JSON. Older versions ignore it.
+        case soundState = 27
     }
 
     /// Bumped whenever the two apps stop understanding each other.
@@ -248,6 +253,31 @@ struct Lineup: Codable, Equatable {
 
     var youAreShown: Bool { macs.contains { $0.you && $0.shown } }
     var shown: Mac? { macs.first { $0.shown } }
+}
+
+/// The display Mac's active sound output (name, volume, mute) — sent display -> extending on
+/// change, and extending -> display (with only the changed volume/mute) to set it.
+struct SoundState: Codable, Equatable {
+    var output: String?
+    /// Scalar 0...1, or nil if the output has no controllable volume (e.g. HDMI).
+    var volume: Float?
+    var muted: Bool?
+
+    func matches(_ other: SoundState) -> Bool {
+        guard output == other.output, muted == other.muted else { return false }
+        switch (volume, other.volume) {
+        case (nil, nil): return true
+        case let (a?, b?): return abs(a - b) < 0.005
+        default: return false
+        }
+    }
+
+    /// Display name combining the display Mac's kind and active output verbatim, without
+    /// duplicating the kind if macOS already includes it (e.g. "iMac Speakers").
+    func deviceName(peerKind: String) -> String? {
+        guard let output = output?.trimmingCharacters(in: .whitespacesAndNewlines), !output.isEmpty else { return nil }
+        return peerKind.isEmpty || output.hasPrefix(peerKind + " ") ? output : "\(peerKind) \(output)"
+    }
 }
 
 struct Hello {

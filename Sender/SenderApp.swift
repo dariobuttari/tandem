@@ -58,6 +58,10 @@ final class SenderApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.recheckPermission()
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        controller.sound.disconnected()
+    }
+
     private func refresh() {
         statusItem.button?.appearsDisabled = !controller.isStreaming
         welcome?.update(from: controller)
@@ -228,15 +232,15 @@ final class SenderApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(toggle("Sleep \(peer) with \(this)", prefs.sleepsReceiver, #selector(toggleSleep)))
         menu.addItem(toggle("Wake \(peer) with \(this)", prefs.wakesReceiver, #selector(toggleWake)))
-        let soundItem = toggle("Play Sound on \(peer)", SoundSender.isWanted, #selector(toggleSound))
+        let soundItem = toggle("Play Sound on \(controller.sound.remoteOutputName ?? peer)", SoundSender.isWanted, #selector(toggleSound))
         if SoundSender.isWanted && !SoundDriver.isReady {
             soundItem.state = .mixed
             soundItem.toolTip = SoundDriver.needsUpdate
                 ? "This Tandem comes with newer Tandem Speakers: choose this to install them."
                 : "Tandem Speakers aren't installed: choose this to install them."
         } else {
-            soundItem.toolTip = "This \(this)’s sound plays on the \(peer) while connected: Tandem chooses “Tandem Speakers” as the sound output. "
-                + "The first time, the Installer adds them to this \(this), asking for this \(this)’s user name and password."
+            soundItem.toolTip = "This \(this)’s sound plays on the \(peer) while connected, mirroring the \(peer)’s active output and volume. "
+                + "The first time, the Installer adds Tandem Speakers to this \(this), asking for this \(this)’s user name and password."
         }
         menu.addItem(soundItem)
 

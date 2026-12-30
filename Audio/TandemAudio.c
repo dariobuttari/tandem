@@ -14,6 +14,7 @@
 
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <dispatch/dispatch.h>
 #include <mach/mach_time.h>
 #include <os/lock.h>
 #include <math.h>
@@ -53,6 +54,16 @@ static const UInt32 kClockDomain = 0x54414e44;  // 'TAND': both devices share it
 /// Lowest volume in dB; the slider's bottom is silent.
 static const Float32 kMinDB = -64;
 
+/// Custom properties Tandem sets on the output device: dynamic name (e.g. "iMac Headphones",
+/// empty restores "Tandem Speakers") and passthrough (unity gain while the display Mac handles volume).
+static const AudioObjectPropertySelector kProperty_OutputName  = 0x746e616d; // 'tnam'
+static const AudioObjectPropertySelector kProperty_Passthrough = 0x74706173; // 'tpas'
+
+static const AudioServerPlugInCustomPropertyInfo kCustomProperties[] = {
+    { kProperty_OutputName,  kAudioServerPlugInCustomPropertyDataTypeCFString,       kAudioServerPlugInCustomPropertyDataTypeNone },
+    { kProperty_Passthrough, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone },
+};
+
 #pragma mark State
 
 static AudioServerPlugInHostRef gHost = NULL;
@@ -67,6 +78,8 @@ static Float64 gTicksPerFrame = 0;
 
 static Float32 gVolume = 1;   // scalar, 0…1
 static bool gMuted = false;
+static CFStringRef gOutputName = NULL;
+static bool gPassthrough = false;
 
 /// The ring, and how far the output has written into it, in sample time.
 static Float32 gRing[kRingFrames * 2];
@@ -81,13 +94,14 @@ static Float32 ScalarToDB(Float32 scalar) {
 }
 
 static Float32 DBToScalar(Float32 dB) {
-    if (dB <= kMinDB) return 0;
+    if (!(dB > kMinDB)) return 0;
     if (dB >= 0) return 1;
     return sqrtf(powf(10, dB / 20));
 }
 
 static Float32 Gain(void) {
-    return gMuted ? 0 : gVolume * gVolume;
+    if (gMuted) return 0;
+    return gPassthrough ? 1 : gVolume * gVolume;
 }
 
 static bool IsDevice(AudioObjectID id) { return id == kObject_Output || id == kObject_Reader; }
@@ -122,6 +136,11 @@ static OSStatus PutIDs(const AudioObjectID *ids, UInt32 count, UInt32 inDataSize
 static void Notify(AudioObjectID object, AudioObjectPropertySelector selector, AudioObjectPropertyScope scope) {
     AudioObjectPropertyAddress address = { selector, scope, kAudioObjectPropertyElementMain };
     if (gHost) gHost->PropertiesChanged(gHost, object, 1, &address);
+}
+
+static void NotifyOutputName(void *context) {
+    (void)context;
+    Notify(kObject_Output, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal);
 }
 
 #pragma mark Plug-in interface
@@ -222,16 +241,17 @@ static OSStatus IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID i
     *out = false;
     if (id == kObject_Volume && (a->mSelector == kAudioLevelControlPropertyScalarValue || a->mSelector == kAudioLevelControlPropertyDecibelValue)) *out = true;
     if (id == kObject_Mute && a->mSelector == kAudioBooleanControlPropertyValue) *out = true;
+    if (id == kObject_Output && (a->mSelector == kProperty_OutputName || a->mSelector == kProperty_Passthrough)) *out = true;
     if (IsDevice(id) && a->mSelector == kAudioDevicePropertyNominalSampleRate) *out = true;
     if (IsStream(id) && (a->mSelector == kAudioStreamPropertyVirtualFormat || a->mSelector == kAudioStreamPropertyPhysicalFormat)) *out = true;
     return 0;
 }
 
 static OSStatus GetPropertyDataSize(AudioServerPlugInDriverRef d, AudioObjectID id, pid_t pid, const AudioObjectPropertyAddress *a, UInt32 qs, const void *q, UInt32 *out) {
-    if (id == kObject_PlugIn && a->mSelector == kAudioPlugInPropertyTranslateUIDToDevice) {
-        *out = sizeof(AudioObjectID);
-        return 0;
-    }
+    if (id == kObject_PlugIn && a->mSelector == kAudioPlugInPropertyTranslateUIDToDevice) { *out = sizeof(AudioObjectID); return 0; }
+    if (IsDevice(id) && a->mSelector == kAudioObjectPropertyName) { *out = sizeof(CFStringRef); return 0; }
+    if (id == kObject_Output && a->mSelector == kProperty_OutputName) { *out = sizeof(CFStringRef); return 0; }
+    if (id == kObject_Output && a->mSelector == kProperty_Passthrough) { *out = sizeof(CFPropertyListRef); return 0; }
     // Asks for the value into a buffer large enough for any of them, and reports the size taken.
     UInt8 scratch[512];
     UInt32 size = 0;
@@ -276,8 +296,34 @@ static OSStatus GetDeviceProperty(AudioObjectID id, const AudioObjectPropertyAdd
     case kAudioObjectPropertyBaseClass: PUT(AudioClassID, kAudioObjectClassID);
     case kAudioObjectPropertyClass: PUT(AudioClassID, kAudioDeviceClassID);
     case kAudioObjectPropertyOwner: PUT(AudioObjectID, kObject_PlugIn);
-    case kAudioObjectPropertyName: PUT(CFStringRef, output ? CFSTR(kOutputName) : CFSTR(kReaderName));
+    case kAudioObjectPropertyName:
+    case kProperty_OutputName: {
+        if (!output && a->mSelector == kProperty_OutputName) return kAudioHardwareUnknownPropertyError;
+        if (inDataSize < sizeof(CFStringRef)) return kAudioHardwareBadPropertySizeError;
+        os_unfair_lock_lock(&gLock);
+        CFStringRef name = output ? (gOutputName ? gOutputName : CFSTR(kOutputName)) : CFSTR(kReaderName);
+        CFRetain(name);
+        os_unfair_lock_unlock(&gLock);
+        *(CFStringRef *)outData = name;
+        *outDataSize = sizeof(CFStringRef);
+        return 0;
+    }
     case kAudioObjectPropertyManufacturer: PUT(CFStringRef, CFSTR(kManufacturer));
+    case kAudioObjectPropertyCustomPropertyInfoList: {
+        UInt32 count = output ? (UInt32)(sizeof(kCustomProperties) / sizeof(kCustomProperties[0])) : 0;
+        UInt32 n = inDataSize / sizeof(AudioServerPlugInCustomPropertyInfo);
+        if (n > count) n = count;
+        if (n) memcpy(outData, kCustomProperties, n * sizeof(AudioServerPlugInCustomPropertyInfo));
+        *outDataSize = n * sizeof(AudioServerPlugInCustomPropertyInfo);
+        return 0;
+    }
+    case kProperty_Passthrough: {
+        if (!output) return kAudioHardwareUnknownPropertyError;
+        os_unfair_lock_lock(&gLock);
+        CFBooleanRef v = gPassthrough ? kCFBooleanTrue : kCFBooleanFalse;
+        os_unfair_lock_unlock(&gLock);
+        PUT(CFPropertyListRef, v);
+    }
     case kAudioObjectPropertyOwnedObjects: {
         AudioObjectID ids[3]; UInt32 n = 0;
         if (output) {
@@ -420,10 +466,11 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID id, 
 }
 
 static OSStatus SetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID id, pid_t pid, const AudioObjectPropertyAddress *a, UInt32 qs, const void *q, UInt32 size, const void *data) {
+    if (!a || !data) return kAudioHardwareIllegalOperationError;
     if (id == kObject_Volume && (a->mSelector == kAudioLevelControlPropertyScalarValue || a->mSelector == kAudioLevelControlPropertyDecibelValue)) {
         if (size < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
         Float32 v = *(const Float32 *)data;
-        v = a->mSelector == kAudioLevelControlPropertyDecibelValue ? DBToScalar(v) : (v < 0 ? 0 : (v > 1 ? 1 : v));
+        v = a->mSelector == kAudioLevelControlPropertyDecibelValue ? DBToScalar(v) : (!(v >= 0) ? 0 : (v > 1 ? 1 : v));
         os_unfair_lock_lock(&gLock);
         bool changed = gVolume != v;
         gVolume = v;
@@ -445,6 +492,32 @@ static OSStatus SetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID id, 
         gMuted = m;
         os_unfair_lock_unlock(&gLock);
         if (changed) Notify(kObject_Mute, kAudioBooleanControlPropertyValue, kAudioObjectPropertyScopeGlobal);
+        return 0;
+    }
+    if (id == kObject_Output && a->mSelector == kProperty_OutputName) {
+        if (size < sizeof(CFStringRef)) return kAudioHardwareBadPropertySizeError;
+        CFStringRef s = *(const CFStringRef *)data;
+        CFStringRef next = (s && CFGetTypeID(s) == CFStringGetTypeID() && CFStringGetLength(s) > 0) ? CFStringCreateCopy(NULL, s) : NULL;
+        os_unfair_lock_lock(&gLock);
+        CFStringRef old = gOutputName;
+        bool changed = CFStringCompare(old ? old : CFSTR(kOutputName), next ? next : CFSTR(kOutputName), 0) != kCFCompareEqualTo;
+        if (changed) { gOutputName = next; next = NULL; }
+        os_unfair_lock_unlock(&gLock);
+        if (changed) {
+            if (old) CFRelease(old);
+            dispatch_async_f(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), NULL, NotifyOutputName);
+        } else if (next) {
+            CFRelease(next);
+        }
+        return 0;
+    }
+    if (id == kObject_Output && a->mSelector == kProperty_Passthrough) {
+        if (size < sizeof(CFPropertyListRef)) return kAudioHardwareBadPropertySizeError;
+        CFPropertyListRef v = *(const CFPropertyListRef *)data;
+        bool p = v && CFGetTypeID(v) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)v);
+        os_unfair_lock_lock(&gLock);
+        gPassthrough = p;
+        os_unfair_lock_unlock(&gLock);
         return 0;
     }
     // One sample rate and one format: setting them to what they are is fine.

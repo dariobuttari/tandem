@@ -920,7 +920,7 @@ final class ReceiverApp: NSObject, NSApplicationDelegate {
                 log("\(source.name) asked to show \(request == .number ? "Mac \(number)" : "\(request)")")
                 _ = self.switchKey(request, number)
             }
-        case .hello, .ack, .ping, .probeAck, .cameraFrame, .file, .lineup, .backup, .sound:
+        case .hello, .ack, .ping, .probeAck, .cameraFrame, .file, .lineup, .backup, .sound, .soundState:
             break
         }
     }

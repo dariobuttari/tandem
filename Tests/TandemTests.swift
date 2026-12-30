@@ -77,6 +77,20 @@ final class WireTests: XCTestCase {
         wrong.appendLE(UInt32(8)); wrong.appendLE(UInt32(1)); wrong.append(Data(count: 32))
         XCTAssertNil(pixelBuffer(fromCameraFrame: wrong, pool: pool))
     }
+
+    func testSoundStateSurvivesTheTrip() throws {
+        let state = SoundState(output: "Headphones", volume: 0.75, muted: false)
+        XCTAssertEqual(try JSONDecoder().decode(SoundState.self, from: JSONEncoder().encode(state)), state)
+        let control = SoundState(volume: 0.5)
+        XCTAssertEqual(try JSONDecoder().decode(SoundState.self, from: JSONEncoder().encode(control)), control)
+        XCTAssertTrue(state.matches(SoundState(output: "Headphones", volume: 0.752, muted: false)))
+        XCTAssertFalse(state.matches(SoundState(output: "Headphones", volume: 0.80, muted: false)))
+        XCTAssertEqual(SoundState(output: "Headphones").deviceName(peerKind: "iMac"), "iMac Headphones")
+        XCTAssertEqual(SoundState(output: "Internal Speakers").deviceName(peerKind: "iMac"), "iMac Internal Speakers")
+        XCTAssertEqual(SoundState(output: "iMac Speakers").deviceName(peerKind: "iMac"), "iMac Speakers")
+        XCTAssertEqual(SoundState(output: "External Headphones").deviceName(peerKind: "MacBook Pro"), "MacBook Pro External Headphones")
+        XCTAssertNil(SoundState(output: nil).deviceName(peerKind: "iMac"))
+    }
 }
 
 final class RemoteMenuTests: XCTestCase {
