@@ -405,7 +405,7 @@ final class SenderController: @unchecked Sendable {
                     self.lineupChanged(lineup)
                 }
             case .frame, .status, .ping, .display, .probe, .inputState, .cameraFrame, .about, .cursor, .cursorShape,
-                 .settingsChoice, .features, .show, .sound:
+                 .settingsChoice, .features, .show, .sound, .soundState:
                 break
             }
         }
@@ -532,7 +532,7 @@ final class SenderController: @unchecked Sendable {
         channel.send(.features, features)
         remotePeek.available = hello.capabilities.contains(.peek) && isShown
         if hello.capabilities.contains(.sound), case .hostPort(let host, _)? = channel.connection.currentPath?.remoteEndpoint {
-            sound.connected(to: host, interface: channel.connection.currentPath?.availableInterfaces.first(where: Wire.isThunderbolt))
+            sound.connected(to: host, interface: channel.connection.currentPath?.availableInterfaces.first(where: Wire.isThunderbolt), peerKind: hello.kind)
         } else {
             sound.disconnected()
         }

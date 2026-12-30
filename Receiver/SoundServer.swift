@@ -1,4 +1,6 @@
+import AudioToolbox
 import AVFoundation
+import CoreAudio
 import Foundation
 import Network
 import os
@@ -6,10 +8,19 @@ import os
 /// Plays the sound of the Macs this one shows: whatever they play on "Tandem Speakers" arrives
 /// over its own connection on the cable (Wire.soundPort) and comes out of this Mac's speakers,
 /// about 50 ms later. Each Mac connected gets its own player; their sound mixes.
+///
+/// Also reports this Mac's active sound output (name, volume and mute) to each connected Mac and
+/// applies volume/mute changes they send, so the extending Mac's volume keys control this Mac's
+/// real output directly instead of stacking two independent volume sliders.
 final class SoundServer {
     private let queue = DispatchQueue(label: "sound", qos: .userInteractive)
     private var listener: NWListener?
     private var players: [ObjectIdentifier: (channel: MessageChannel, player: SoundPlayer)] = [:]
+    private var systemListeners: [AudioDevices.Listener] = []
+    private var deviceListeners: [AudioDevices.Listener] = []
+    private var watchedDevice: AudioObjectID?
+    private var lastState: SoundState?
+    private var suppressEcho: (sender: ObjectIdentifier, remote: SoundState, output: String?, muted: Bool?, until: DispatchTime)?
 
     func start() {
         do {
@@ -33,17 +44,100 @@ final class SoundServer {
         let channel = MessageChannel(connection, queue: queue)
         let player = SoundPlayer()
         let id = ObjectIdentifier(channel)
-        channel.onMessage = { kind, body in
-            if kind == .sound { player.add(body) }
+        channel.onReady = { [weak self, weak channel] in
+            guard let self, let channel, self.players[id] != nil else { return }
+            self.startWatching()
+            if let device = AudioDevices.defaultOutput {
+                let state = AudioDevices.outputState(of: device)
+                if let data = try? JSONEncoder().encode(state) { channel.send(.soundState, data) }
+                if self.lastState == nil { self.lastState = state }
+            }
+        }
+        channel.onMessage = { [weak self] kind, body in
+            if kind == .sound {
+                player.add(body)
+            } else if kind == .soundState, let state = try? JSONDecoder().decode(SoundState.self, from: body) {
+                self?.applyRemote(state, from: id)
+            }
         }
         channel.onClose = { [weak self] _ in
             guard let self, let entry = self.players.removeValue(forKey: id) else { return }
             entry.player.stop()
+            if self.players.isEmpty { self.stopWatching() }
             log("sound: \(connection.endpoint) stopped")
         }
         players[id] = (channel, player)
         log("sound: from \(connection.endpoint)")
         channel.start()
+    }
+
+    private func startWatching() {
+        guard systemListeners.isEmpty else { return }
+        let defaultOut = AudioDevices.address(kAudioHardwarePropertyDefaultOutputDevice)
+        systemListeners = AudioDevices.listen(AudioObjectID(kAudioObjectSystemObject), [defaultOut], queue: queue) { [weak self] in
+            self?.watchCurrentDevice()
+            self?.outputChanged()
+        }
+        watchCurrentDevice()
+    }
+
+    private func watchCurrentDevice() {
+        let device = AudioDevices.defaultOutput
+        guard device != watchedDevice else { return }
+        AudioDevices.stopListening(deviceListeners, queue: queue)
+        deviceListeners = []
+        watchedDevice = device
+        guard let device else { return }
+        let addresses = [
+            AudioDevices.address(kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementWildcard),
+            AudioDevices.address(kAudioObjectPropertyName),
+            AudioDevices.address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioObjectPropertyScopeOutput),
+            AudioDevices.address(kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementWildcard),
+            AudioDevices.address(kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementWildcard),
+        ]
+        deviceListeners = AudioDevices.listen(device, addresses, queue: queue) { [weak self] in self?.outputChanged() }
+    }
+
+    private func stopWatching() {
+        AudioDevices.stopListening(deviceListeners, queue: queue)
+        AudioDevices.stopListening(systemListeners, queue: queue)
+        deviceListeners = []
+        systemListeners = []
+        watchedDevice = nil
+        lastState = nil
+        suppressEcho = nil
+    }
+
+    private func applyRemote(_ remote: SoundState, from sender: ObjectIdentifier) {
+        guard let device = AudioDevices.defaultOutput else { return }
+        let before = AudioDevices.outputState(of: device)
+        suppressEcho = (sender, remote, before.output, before.muted, .now() + .milliseconds(300))
+        if let volume = remote.volume { AudioDevices.setVolume(device, volume) }
+        if let muted = remote.muted { AudioDevices.setMuted(device, muted) }
+        let state = AudioDevices.outputState(of: device)
+        let changed = lastState.map { !state.matches($0) } ?? true
+        lastState = state
+        if changed { broadcast(state, excluding: sender) }
+    }
+
+    private func outputChanged() {
+        guard let device = AudioDevices.defaultOutput else { return }
+        let state = AudioDevices.outputState(of: device)
+        if let lastState, state.matches(lastState) { return }
+        lastState = state
+        let excluded = suppressEcho.flatMap { echo -> ObjectIdentifier? in
+            guard DispatchTime.now() <= echo.until, echo.output == state.output else { return nil }
+            let muteUnexpected = echo.remote.muted == nil && state.muted != echo.muted
+            return muteUnexpected ? nil : echo.sender
+        }
+        broadcast(state, excluding: excluded)
+    }
+
+    private func broadcast(_ state: SoundState, excluding excluded: ObjectIdentifier? = nil) {
+        guard let data = try? JSONEncoder().encode(state) else { return }
+        for (id, entry) in players where id != excluded {
+            entry.channel.send(.soundState, data)
+        }
     }
 }
 

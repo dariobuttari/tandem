@@ -1,4 +1,5 @@
 import AppKit
+import AudioToolbox
 import AVFoundation
 import CoreAudio
 import Foundation
@@ -11,6 +12,9 @@ enum SoundDriver {
     static let outputUID = "com.tandem.audio.speakers"
     static let readerUID = "com.tandem.audio.reader"
     static let outputName = "Tandem Speakers"
+    /// Custom CoreAudio properties on the output device (Audio/TandemAudio.c).
+    static let outputNameProperty: AudioObjectPropertySelector = 0x746e616d   // 'tnam'
+    static let passthroughProperty: AudioObjectPropertySelector = 0x74706173  // 'tpas'
     static let installed = URL(fileURLWithPath: "/Library/Audio/Plug-Ins/HAL/TandemAudio.driver")
     static var package: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/Library/Audio/Tandem Speakers.pkg") }
     /// The driver version the package inside this Tandem installs.
@@ -27,6 +31,13 @@ enum SoundDriver {
 
     /// An older one is installed: the menu offers to update it.
     static var needsUpdate: Bool { installedVersion != nil && installedVersion != bundledVersion }
+
+    static func setRemote(_ device: AudioObjectID, name: String?, passthrough: Bool) {
+        let cfName: CFString = (name ?? "") as CFString
+        let cfPass: CFBoolean = passthrough ? kCFBooleanTrue! : kCFBooleanFalse!
+        AudioDevices.set(device, AudioDevices.address(outputNameProperty), cfName)
+        AudioDevices.set(device, AudioDevices.address(passthroughProperty), cfPass)
+    }
 
     private static var waiting: Timer?
 
@@ -53,121 +64,18 @@ enum SoundDriver {
     }
 }
 
-/// Core Audio devices by UID, and the default output.
-enum AudioDevices {
-    private static func address(_ selector: AudioObjectPropertySelector,
-                                _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
-        AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
-    }
-
-    static func device(uid: String) -> AudioObjectID? {
-        var address = address(kAudioHardwarePropertyTranslateUIDToDevice)
-        var id = AudioObjectID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        var cfUID = uid as CFString
-        let status = withUnsafeMutablePointer(to: &cfUID) { uidPointer in
-            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
-                                       UInt32(MemoryLayout<CFString>.size), uidPointer, &size, &id)
-        }
-        return status == noErr && id != kAudioObjectUnknown ? id : nil
-    }
-
-    static func uid(of device: AudioObjectID) -> String? {
-        var address = address(kAudioDevicePropertyDeviceUID)
-        var uid: Unmanaged<CFString>?
-        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &uid) == noErr, let uid else { return nil }
-        return uid.takeRetainedValue() as String
-    }
-
-    static var defaultOutput: AudioObjectID? {
-        get {
-            var address = address(kAudioHardwarePropertyDefaultOutputDevice)
-            var id = AudioObjectID(kAudioObjectUnknown)
-            var size = UInt32(MemoryLayout<AudioObjectID>.size)
-            let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id)
-            return status == noErr && id != kAudioObjectUnknown ? id : nil
-        }
-        set {
-            guard var id = newValue else { return }
-            var address = address(kAudioHardwarePropertyDefaultOutputDevice)
-            let status = AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil,
-                                                    UInt32(MemoryLayout<AudioObjectID>.size), &id)
-            if status != noErr { log("sound: couldn't change the sound output: \(status)") }
-        }
-    }
-
-    static var defaultOutputUID: String? { defaultOutput.flatMap(uid(of:)) }
-
-    /// This Mac's own speakers (or headphone socket): the first built-in device with an output.
-    static var builtInOutput: AudioObjectID? {
-        var address = address(kAudioHardwarePropertyDevices)
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else { return nil }
-        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &ids) == noErr else { return nil }
-        return ids.first { id in
-            var transport: UInt32 = 0
-            var transportSize = UInt32(MemoryLayout<UInt32>.size)
-            var transportAddress = Self.address(kAudioDevicePropertyTransportType)
-            var streams = Self.address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput)
-            var streamsSize: UInt32 = 0
-            return AudioObjectGetPropertyData(id, &transportAddress, 0, nil, &transportSize, &transport) == noErr
-                && transport == kAudioDeviceTransportTypeBuiltIn
-                && AudioObjectGetPropertyDataSize(id, &streams, 0, nil, &streamsSize) == noErr && streamsSize > 0
-        }
-    }
-
-    static func isRunningSomewhere(_ device: AudioObjectID) -> Bool {
-        var address = address(kAudioDevicePropertyDeviceIsRunningSomewhere)
-        var running: UInt32 = 0
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &running) == noErr && running != 0
-    }
-
-    static func setBufferSize(_ device: AudioObjectID, frames: UInt32) {
-        var address = address(kAudioDevicePropertyBufferFrameSize)
-        var frames = frames
-        AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &frames)
-    }
-
-    /// Calls `changed` on `queue` when the list of devices or the default output changes, or when
-    /// any device starts or stops playing. Returns something to pass to `stopWatching`.
-    static func watch(queue: DispatchQueue, _ changed: @escaping () -> Void) -> [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] {
-        var watched: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
-        let block: AudioObjectPropertyListenerBlock = { _, _ in changed() }
-        for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice] {
-            var address = address(selector)
-            if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block) == noErr {
-                watched.append((AudioObjectID(kAudioObjectSystemObject), address, block))
-            }
-        }
-        if let output = device(uid: SoundDriver.outputUID) {
-            var address = address(kAudioDevicePropertyDeviceIsRunningSomewhere)
-            if AudioObjectAddPropertyListenerBlock(output, &address, queue, block) == noErr {
-                watched.append((output, address, block))
-            }
-        }
-        return watched
-    }
-
-    static func stopWatching(_ watched: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)], queue: DispatchQueue) {
-        for (object, address, block) in watched {
-            var address = address
-            AudioObjectRemovePropertyListenerBlock(object, &address, queue, block)
-        }
-    }
-}
-
 /// Sends this Mac's sound to the display Mac, while "Play Sound on the iMac" is on and the iMac
 /// can play it.
 ///
-/// While connected, the Mac's sound output is switched to Tandem Speakers (and back to what it
-/// was on disconnecting). Whatever plays there is read back from the driver's hidden reader and
-/// sent, a few milliseconds at a time, over a connection of its own on the cable. The reader only
-/// runs while something plays on Tandem Speakers, so macOS's orange microphone dot only shows
-/// then. Picking AirPods or this Mac's speakers in the Sound menu just moves the sound there;
-/// picking Tandem Speakers again brings it back to the iMac.
+/// While connected, the Mac's sound output is switched to Tandem Speakers (renamed to match the
+/// display Mac's active output, e.g. "iMac Headphones" or "iMac Internal Speakers", and restored on
+/// disconnecting). When the display Mac's output has controllable volume or mute, this Mac's volume
+/// keys control the display Mac's output directly while the driver passes audio at unity gain.
+/// Whatever plays there is read back from the driver's hidden reader and sent, a few milliseconds
+/// at a time, over a connection of its own on the cable. The reader only runs while something plays
+/// on Tandem Speakers, so macOS's orange microphone dot only shows then. Picking AirPods or this
+/// Mac's speakers in the Sound menu just moves the sound there; picking Tandem Speakers again
+/// brings it back to the iMac.
 final class SoundSender {
     /// Turned on in the menu. Off until then, since it needs the driver and a password.
     static var isWanted: Bool {
@@ -183,23 +91,31 @@ final class SoundSender {
 
     private let queue = DispatchQueue(label: "sound", qos: .userInteractive)
     /// Where the display Mac is on the cable. Set while connected to one that plays sound; main queue.
-    private var target: (host: NWEndpoint.Host, interface: NWInterface?)?
+    private var target: (host: NWEndpoint.Host, interface: NWInterface?, peerKind: String)?
     private var channel: MessageChannel?
     private var channelReady = false
-    private var watched: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    private var watched: [AudioDevices.Listener] = []
+    private var controlWatched: [AudioDevices.Listener] = []
     private var reader: (device: AudioObjectID, proc: AudioDeviceIOProcID)?
     private var idleStop: DispatchWorkItem?
     private var sentFrames = 0
     private var lastReport = Date()
+    private var remoteState: SoundState?
+    private var syncedVolume: Float?
+    private var syncedMuted: Bool?
+
+    /// Display name of the display Mac's active output (e.g. "iMac Headphones"), when connected.
+    var remoteOutputName: String? { target.flatMap { remoteState?.deviceName(peerKind: $0.peerKind) } }
 
     init() {
-        // Tandem Speakers left chosen by a Tandem that quit while connected would be silent.
+        // Tandem Speakers left chosen or renamed by a Tandem that quit while connected.
+        resetDriverState()
         if AudioDevices.defaultOutputUID == SoundDriver.outputUID { restoreOutput() }
     }
 
     /// Connected to a display Mac that plays sound, at this address. Main queue.
-    func connected(to host: NWEndpoint.Host, interface: NWInterface?) {
-        target = (host, interface)
+    func connected(to host: NWEndpoint.Host, interface: NWInterface?, peerKind: String = "iMac") {
+        target = (host, interface, peerKind)
         update()
     }
 
@@ -214,16 +130,16 @@ final class SoundSender {
         let active = target != nil && Self.isWanted && SoundDriver.isReady
         if active {
             if channel == nil { openChannel() }
-            if watched.isEmpty {
-                watched = AudioDevices.watch(queue: .main) { [weak self] in self?.devicesChanged() }
-            }
+            if watched.isEmpty { watchSystem() }
         } else {
-            AudioDevices.stopWatching(watched, queue: .main)
+            AudioDevices.stopListening(watched + controlWatched, queue: .main)
             watched = []
+            controlWatched = []
             stopReader()
             channel?.cancel()
             channel = nil
             channelReady = false
+            resetDriverState()
             if AudioDevices.defaultOutputUID == SoundDriver.outputUID { restoreOutput() }
         }
     }
@@ -246,6 +162,13 @@ final class SoundSender {
                 self.devicesChanged()
             }
         }
+        channel.onMessage = { [weak self, weak channel] kind, body in
+            guard kind == .soundState, let state = try? JSONDecoder().decode(SoundState.self, from: body) else { return }
+            DispatchQueue.main.async {
+                guard let self, let channel, self.channel === channel else { return }
+                self.applyRemoteState(state)
+            }
+        }
         channel.onClose = { [weak self, weak channel] error in
             DispatchQueue.main.async {
                 guard let self, let channel, self.channel === channel else { return }
@@ -253,6 +176,7 @@ final class SoundSender {
                 self.stopReader()
                 self.channel = nil
                 self.channelReady = false
+                self.resetDriverState()
                 // Still connected for the picture: try again shortly.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.update() }
             }
@@ -260,6 +184,54 @@ final class SoundSender {
         self.channel = channel
         channelReady = false
         channel.start()
+    }
+
+    // MARK: Synced output name, volume and mute
+
+    private func applyRemoteState(_ state: SoundState) {
+        let previous = remoteState?.output
+        remoteState = state
+        guard let output = AudioDevices.device(uid: SoundDriver.outputUID) else { return }
+        let name = state.deviceName(peerKind: target?.peerKind ?? "")
+        SoundDriver.setRemote(output, name: name, passthrough: state.volume != nil)
+        if state.output != previous, let name { log("sound: display output is \(name)") }
+        syncedVolume = state.volume
+        if let volume = state.volume, AudioDevices.volume(of: output).map({ abs($0 - volume) >= 0.005 }) ?? true {
+            AudioDevices.setVolume(output, volume)
+        }
+        syncedMuted = state.muted
+        if let muted = state.muted, AudioDevices.muted(of: output) != muted {
+            AudioDevices.setMuted(output, muted)
+        } else if state.muted == nil, state.output != previous, AudioDevices.muted(of: output) == true {
+            AudioDevices.setMuted(output, false)
+        }
+    }
+
+    private func localControlsChanged() {
+        guard channelReady, let channel, let remote = remoteState,
+              let output = AudioDevices.device(uid: SoundDriver.outputUID) else { return }
+        var update = SoundState()
+        if remote.volume != nil, let volume = AudioDevices.volume(of: output),
+           syncedVolume.map({ abs(volume - $0) >= 0.005 }) ?? true {
+            syncedVolume = volume
+            update.volume = volume
+        }
+        if remote.muted != nil, let muted = AudioDevices.muted(of: output), muted != syncedMuted {
+            syncedMuted = muted
+            update.muted = muted
+        }
+        if (update.volume != nil || update.muted != nil), let data = try? JSONEncoder().encode(update) {
+            channel.send(.soundState, data)
+        }
+    }
+
+    private func resetDriverState() {
+        remoteState = nil
+        syncedVolume = nil
+        syncedMuted = nil
+        if let output = AudioDevices.device(uid: SoundDriver.outputUID) {
+            SoundDriver.setRemote(output, name: nil, passthrough: false)
+        }
     }
 
     // MARK: The sound output
@@ -290,14 +262,30 @@ final class SoundSender {
 
     // MARK: Reading and sending
 
+    private func watchSystem() {
+        AudioDevices.stopListening(watched, queue: .main)
+        let sys = [AudioDevices.address(kAudioHardwarePropertyDevices), AudioDevices.address(kAudioHardwarePropertyDefaultOutputDevice)]
+        watched = AudioDevices.listen(AudioObjectID(kAudioObjectSystemObject), sys, queue: .main) { [weak self] in self?.devicesChanged() }
+        if let output = AudioDevices.device(uid: SoundDriver.outputUID) {
+            watched += AudioDevices.listen(output, [AudioDevices.address(kAudioDevicePropertyDeviceIsRunningSomewhere)], queue: .main) { [weak self] in self?.devicesChanged() }
+        }
+    }
+
     /// Something started or stopped playing, or the devices changed: run the reader while
     /// Tandem Speakers are playing, and a little after.
     private func devicesChanged() {
         guard channelReady, let output = AudioDevices.device(uid: SoundDriver.outputUID) else { return stopReader() }
         // The driver came back (macOS's sound service restarted): watch the new device.
-        if !watched.contains(where: { $0.0 == output }) {
-            AudioDevices.stopWatching(watched, queue: .main)
-            watched = AudioDevices.watch(queue: .main) { [weak self] in self?.devicesChanged() }
+        if !watched.contains(where: { $0.0 == output }) { watchSystem() }
+        if !controlWatched.contains(where: { $0.0 == output }) {
+            AudioDevices.stopListening(controlWatched, queue: .main)
+            let controls = [
+                AudioDevices.address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioObjectPropertyScopeOutput),
+                AudioDevices.address(kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeOutput),
+                AudioDevices.address(kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput),
+            ]
+            controlWatched = AudioDevices.listen(output, controls, queue: .main) { [weak self] in self?.localControlsChanged() }
+            if let remoteState { applyRemoteState(remoteState) }
         }
         if AudioDevices.isRunningSomewhere(output) {
             idleStop?.cancel()
